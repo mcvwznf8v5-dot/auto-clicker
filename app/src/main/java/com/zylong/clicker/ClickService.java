@@ -49,9 +49,16 @@ public class ClickService extends AccessibilityService {
     private TextView delayLabel;
     private TextView pointsLabel;
 
+    private static final int MAX_POINTS = 5;
+    private static final int[] POINT_COLORS = {
+            0xFFFF3B30, 0xFF34C759, 0xFF0A84FF, 0xFFFF9F0A, 0xFFBF5AF2
+    };
+
     private final List<int[]> points = new ArrayList<>();
+    private final List<View> markers = new ArrayList<>();
     private int intervalMs = 100;
     private int delaySec = 0;
+    private boolean showMarkers = true;
 
     private boolean running = false;
     private int cursor = 0;
@@ -92,6 +99,7 @@ public class ClickService extends AccessibilityService {
             return;
         }
         addBall();
+        refreshMarkers();
     }
 
     @Override
@@ -121,6 +129,7 @@ public class ClickService extends AccessibilityService {
         running = false;
         session++;
         handler.removeCallbacks(tick);
+        clearMarkers();
         try { if (stopChip != null) { wm.removeView(stopChip); stopChip = null; } } catch (Exception ignored) {}
         try { if (panel != null) { wm.removeView(panel); panel = null; } } catch (Exception ignored) {}
         try { if (ball != null) { wm.removeView(ball); ball = null; } } catch (Exception ignored) {}
@@ -311,14 +320,19 @@ public class ClickService extends AccessibilityService {
 
         // 点击点
         LinearLayout r3 = row();
-        r3.addView(btn("取当前点", new View.OnClickListener() {
+        r3.addView(btn("取点", new View.OnClickListener() {
             @Override public void onClick(View v) { takePoint(); }
+        }));
+        r3.addView(btn("删末", new View.OnClickListener() {
+            @Override public void onClick(View v) { deleteLastPoint(); }
         }));
         r3.addView(btn("清空", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 points.clear();
                 saveSettings();
-                refreshPointsLabel();
+                refreshMarkers();
+                hidePanel();
+                showPanel();
             }
         }));
         pointsLabel = label("", 12, 0xFF8F8F9C);
@@ -328,6 +342,14 @@ public class ClickService extends AccessibilityService {
         plp.leftMargin = dp(6);
         r3.addView(pointsLabel, plp);
         root.addView(r3);
+
+        // 点位标记开关
+        LinearLayout r4 = row();
+        r4.addView(btn(showMarkers ? "点位标记：开" : "点位标记：关",
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { toggleMarkers(); }
+                }));
+        root.addView(r4);
 
         // 开始
         Button start = btn("开始连点", new View.OnClickListener() {
@@ -383,16 +405,87 @@ public class ClickService extends AccessibilityService {
 
     private void takePoint() {
         if (ball == null || ballLp == null) return;
-        if (points.size() >= 3) {
-            toast("最多 3 个点，先清空");
+        if (points.size() >= MAX_POINTS) {
+            toast("最多 " + MAX_POINTS + " 个点，先「删末」或「清空」");
             return;
         }
         int cx = ballLp.x + ballSize / 2;
         int cy = ballLp.y + ballSize / 2;
         points.add(new int[]{cx, cy});
         saveSettings();
-        refreshPointsLabel();
+        refreshMarkers();
+        hidePanel();
+        showPanel();
         toast("已记录点 " + points.size() + "：" + cx + ", " + cy);
+    }
+
+    private void deleteLastPoint() {
+        if (points.isEmpty()) {
+            toast("还没有点");
+            return;
+        }
+        points.remove(points.size() - 1);
+        saveSettings();
+        refreshMarkers();
+        hidePanel();
+        showPanel();
+    }
+
+    private void toggleMarkers() {
+        showMarkers = !showMarkers;
+        saveSettings();
+        refreshMarkers();
+        hidePanel();
+        showPanel();
+        toast(showMarkers ? "点位标记已显示" : "点位标记已隐藏");
+    }
+
+    /** 把每个点画成一个带编号的圆圈（不可触摸，不会挡住点击） */
+    private void refreshMarkers() {
+        clearMarkers();
+        if (!showMarkers || running || wm == null) return;
+
+        for (int i = 0; i < points.size(); i++) {
+            int[] p = points.get(i);
+            int color = POINT_COLORS[i % POINT_COLORS.length];
+            int size = dp(34);
+
+            TextView v = new TextView(this);
+            v.setText(String.valueOf(i + 1));
+            v.setTextColor(Color.WHITE);
+            v.setTextSize(13);
+            v.setGravity(Gravity.CENTER);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.OVAL);
+            bg.setColor((color & 0x00FFFFFF) | 0x33000000);
+            bg.setStroke(dp(2), color);
+            v.setBackground(bg);
+
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    size, size,
+                    overlayType(),
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.x = p[0] - size / 2;
+            lp.y = p[1] - size / 2;
+
+            try {
+                wm.addView(v, lp);
+                markers.add(v);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void clearMarkers() {
+        for (int i = 0; i < markers.size(); i++) {
+            try { wm.removeView(markers.get(i)); } catch (Exception ignored) {}
+        }
+        markers.clear();
     }
 
     private void refreshPointsLabel() {
@@ -400,9 +493,7 @@ public class ClickService extends AccessibilityService {
         if (points.isEmpty()) {
             pointsLabel.setText("还没取点");
         } else {
-            StringBuilder sb = new StringBuilder();
-            sb.append("已取 ").append(points.size()).append(" 点");
-            pointsLabel.setText(sb.toString());
+            pointsLabel.setText("已取 " + points.size() + "/" + MAX_POINTS);
         }
     }
 
@@ -416,6 +507,7 @@ public class ClickService extends AccessibilityService {
             return;
         }
         hidePanel();
+        clearMarkers();          // 点起来的时候把标记收起来，免得挡着看
         if (ball != null) ball.setVisibility(View.GONE);
         showStopChip();
 
@@ -443,6 +535,7 @@ public class ClickService extends AccessibilityService {
         handler.removeCallbacks(tick);
         removeStopChip();
         if (ball != null) ball.setVisibility(View.VISIBLE);
+        refreshMarkers();
     }
 
     private void showStopChip() {
@@ -508,6 +601,7 @@ public class ClickService extends AccessibilityService {
         try {
             intervalMs = getSharedPreferences("clicker", MODE_PRIVATE).getInt("interval", 100);
             delaySec = getSharedPreferences("clicker", MODE_PRIVATE).getInt("delay", 0);
+            showMarkers = getSharedPreferences("clicker", MODE_PRIVATE).getBoolean("showMarkers", true);
             String json = getSharedPreferences("clicker", MODE_PRIVATE).getString("points", "[]");
             points.clear();
             JSONArray arr = new JSONArray(json == null ? "[]" : json);
@@ -532,6 +626,7 @@ public class ClickService extends AccessibilityService {
             getSharedPreferences("clicker", MODE_PRIVATE).edit()
                     .putInt("interval", intervalMs)
                     .putInt("delay", delaySec)
+                    .putBoolean("showMarkers", showMarkers)
                     .putString("points", arr.toString())
                     .apply();
         } catch (Exception ignored) {

@@ -16,7 +16,9 @@ import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -40,7 +42,7 @@ public class ClickService extends AccessibilityService {
     private WindowManager.LayoutParams ballLp;
     private int ballSize = 0;
 
-    private LinearLayout panel;
+    private View panel;
     private WindowManager.LayoutParams panelLp;
 
     private TextView stopChip;
@@ -54,30 +56,60 @@ public class ClickService extends AccessibilityService {
             0xFFFF3B30, 0xFF34C759, 0xFF0A84FF, 0xFFFF9F0A, 0xFFBF5AF2
     };
 
+    /** 每个点是 {x, y, 点完这个点后等待的毫秒数} */
     private final List<int[]> points = new ArrayList<>();
     private final List<View> markers = new ArrayList<>();
-    private int intervalMs = 100;
+    private int intervalMs = 500;          // 默认间隔：新取的点用它
     private int delaySec = 0;
     private boolean showMarkers = true;
+    private boolean loopMode = true;       // 一轮走完后是否重来
 
     private boolean running = false;
-    private int cursor = 0;
     private int session = 0;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
-    private final Runnable tick = new Runnable() {
-        @Override
-        public void run() {
-            if (!running) return;
-            if (!points.isEmpty()) {
-                int[] p = points.get(cursor % points.size());
-                cursor++;
-                click(p[0], p[1]);
-            }
-            handler.postDelayed(this, Math.max(30, intervalMs));
+    private int waitOf(int[] p) {
+        return p.length > 2 && p[2] > 0 ? p[2] : intervalMs;
+    }
+
+    /**
+     * 顺序执行：点第 i 个点 → 等它自己的间隔 → 走下一个。
+     * 不会像之前那样 1→2→3 高频循环轰炸，每个点都能单独设"点完等多久"。
+     */
+    private void stepTo(final int index) {
+        if (!running) return;
+        if (points.isEmpty()) {
+            stopClicking();
+            return;
         }
-    };
+
+        final int i = index % points.size();
+        final int[] p = points.get(i);
+        click(p[0], p[1]);
+
+        final boolean last = (i == points.size() - 1);
+        final int wait = Math.max(30, waitOf(p));
+
+        if (last && !loopMode) {
+            handler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (!running) return;
+                    toast("一轮完成，已停止");
+                    stopClicking();
+                }
+            }, wait);
+            return;
+        }
+
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                stepTo(i + 1);
+            }
+        }, wait);
+    }
 
     public static ClickService get() {
         return instance;
@@ -128,7 +160,7 @@ public class ClickService extends AccessibilityService {
     private void cleanup() {
         running = false;
         session++;
-        handler.removeCallbacks(tick);
+        handler.removeCallbacksAndMessages(null);
         clearMarkers();
         try { if (stopChip != null) { wm.removeView(stopChip); stopChip = null; } } catch (Exception ignored) {}
         try { if (panel != null) { wm.removeView(panel); panel = null; } } catch (Exception ignored) {}
@@ -288,20 +320,38 @@ public class ClickService extends AccessibilityService {
         }));
         root.addView(head);
 
-        // 间隔
+        // 默认间隔（新取的点用这个值）
         LinearLayout r1 = row();
-        r1.addView(label("间隔", 13, 0xFFB9B9C4));
-        r1.addView(btn("−10", new View.OnClickListener() {
-            @Override public void onClick(View v) { changeInterval(-10); }
+        r1.addView(label("默认间隔", 13, 0xFFB9B9C4));
+        r1.addView(btn("−100", new View.OnClickListener() {
+            @Override public void onClick(View v) { changeInterval(-100); }
         }));
         intervalLabel = label(intervalMs + " ms", 14, Color.WHITE);
         intervalLabel.setMinWidth(dp(64));
         intervalLabel.setGravity(Gravity.CENTER);
         r1.addView(intervalLabel);
-        r1.addView(btn("+10", new View.OnClickListener() {
-            @Override public void onClick(View v) { changeInterval(10); }
+        r1.addView(btn("+100", new View.OnClickListener() {
+            @Override public void onClick(View v) { changeInterval(100); }
         }));
         root.addView(r1);
+
+        // 每个点自己的间隔
+        for (int i = 0; i < points.size(); i++) {
+            final int idx = i;
+            LinearLayout rp = row();
+            rp.addView(label(String.valueOf(i + 1), 13, POINT_COLORS[i % POINT_COLORS.length]));
+            rp.addView(btn("−100", new View.OnClickListener() {
+                @Override public void onClick(View v) { changePointWait(idx, -100); }
+            }));
+            TextView val = label(waitOf(points.get(i)) + " ms", 13, Color.WHITE);
+            val.setMinWidth(dp(70));
+            val.setGravity(Gravity.CENTER);
+            rp.addView(val);
+            rp.addView(btn("+100", new View.OnClickListener() {
+                @Override public void onClick(View v) { changePointWait(idx, 100); }
+            }));
+            root.addView(rp);
+        }
 
         // 延迟
         LinearLayout r2 = row();
@@ -343,12 +393,14 @@ public class ClickService extends AccessibilityService {
         r3.addView(pointsLabel, plp);
         root.addView(r3);
 
-        // 点位标记开关
+        // 循环 + 标记开关
         LinearLayout r4 = row();
-        r4.addView(btn(showMarkers ? "点位标记：开" : "点位标记：关",
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) { toggleMarkers(); }
-                }));
+        r4.addView(btn(loopMode ? "循环：开" : "循环：关", new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleLoop(); }
+        }));
+        r4.addView(btn(showMarkers ? "标记：开" : "标记：关", new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleMarkers(); }
+        }));
         root.addView(r4);
 
         // 开始
@@ -363,16 +415,29 @@ public class ClickService extends AccessibilityService {
 
         int panelWidth = Math.min(dp(310),
                 getResources().getDisplayMetrics().widthPixels - dp(32));
+        int maxHeight = getResources().getDisplayMetrics().heightPixels - dp(170);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(root, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT));
+
+        // 先量一下内容高度：比屏幕矮就刚好，比屏幕高就限制高度并可滚动
+        root.measure(View.MeasureSpec.makeMeasureSpec(panelWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int contentHeight = root.getMeasuredHeight();
+        int panelHeight = Math.min(contentHeight > 0 ? contentHeight : dp(420), maxHeight);
+
         panelLp = new WindowManager.LayoutParams(
                 panelWidth,
-                WindowManager.LayoutParams.WRAP_CONTENT,
+                panelHeight,
                 overlayType(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT);
         panelLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        panelLp.y = dp(110);
+        panelLp.y = dp(80);
 
-        panel = root;
+        panel = scroll;
         try {
             wm.addView(panel, panelLp);
         } catch (Exception e) {
@@ -389,10 +454,34 @@ public class ClickService extends AccessibilityService {
 
     private void changeInterval(int delta) {
         intervalMs += delta;
-        if (intervalMs < 30) intervalMs = 30;
-        if (intervalMs > 2000) intervalMs = 2000;
+        if (intervalMs < 50) intervalMs = 50;
+        if (intervalMs > 3000) intervalMs = 3000;
         if (intervalLabel != null) intervalLabel.setText(intervalMs + " ms");
         saveSettings();
+    }
+
+    private void changePointWait(int index, int delta) {
+        if (index < 0 || index >= points.size()) return;
+        int[] p = points.get(index);
+        int w = waitOf(p) + delta;
+        if (w < 50) w = 50;
+        if (w > 5000) w = 5000;
+        if (p.length < 3) {
+            points.set(index, new int[]{p[0], p[1], w});
+        } else {
+            p[2] = w;
+        }
+        saveSettings();
+        hidePanel();
+        showPanel();
+    }
+
+    private void toggleLoop() {
+        loopMode = !loopMode;
+        saveSettings();
+        hidePanel();
+        showPanel();
+        toast(loopMode ? "循环：一轮结束后重来" : "循环：只走一轮就停");
     }
 
     private void changeDelay(int delta) {
@@ -411,7 +500,7 @@ public class ClickService extends AccessibilityService {
         }
         int cx = ballLp.x + ballSize / 2;
         int cy = ballLp.y + ballSize / 2;
-        points.add(new int[]{cx, cy});
+        points.add(new int[]{cx, cy, intervalMs});
         saveSettings();
         refreshMarkers();
         hidePanel();
@@ -513,7 +602,7 @@ public class ClickService extends AccessibilityService {
 
         running = false;
         final int my = ++session;
-        handler.removeCallbacks(tick);
+        handler.removeCallbacksAndMessages(null);
 
         if (delaySec > 0) toast(delaySec + " 秒后开始");
 
@@ -523,8 +612,7 @@ public class ClickService extends AccessibilityService {
                 if (my != session) return;
                 if (points.isEmpty()) return;
                 running = true;
-                cursor = 0;
-                handler.post(tick);
+                stepTo(0);
             }
         }, delaySec * 1000L);
     }
@@ -532,7 +620,7 @@ public class ClickService extends AccessibilityService {
     private void stopClicking() {
         session++;
         running = false;
-        handler.removeCallbacks(tick);
+        handler.removeCallbacksAndMessages(null);
         removeStopChip();
         if (ball != null) ball.setVisibility(View.VISIBLE);
         refreshMarkers();
@@ -602,12 +690,13 @@ public class ClickService extends AccessibilityService {
             intervalMs = getSharedPreferences("clicker", MODE_PRIVATE).getInt("interval", 100);
             delaySec = getSharedPreferences("clicker", MODE_PRIVATE).getInt("delay", 0);
             showMarkers = getSharedPreferences("clicker", MODE_PRIVATE).getBoolean("showMarkers", true);
+            loopMode = getSharedPreferences("clicker", MODE_PRIVATE).getBoolean("loop", true);
             String json = getSharedPreferences("clicker", MODE_PRIVATE).getString("points", "[]");
             points.clear();
             JSONArray arr = new JSONArray(json == null ? "[]" : json);
             for (int i = 0; i < arr.length() && i < MAX_POINTS; i++) {
                 JSONArray p = arr.getJSONArray(i);
-                points.add(new int[]{p.getInt(0), p.getInt(1)});
+                points.add(new int[]{p.getInt(0), p.getInt(1), p.optInt(2, intervalMs)});
             }
         } catch (Exception ignored) {
         }
@@ -621,12 +710,14 @@ public class ClickService extends AccessibilityService {
                 JSONArray o = new JSONArray();
                 o.put(p[0]);
                 o.put(p[1]);
+                o.put(waitOf(p));
                 arr.put(o);
             }
             getSharedPreferences("clicker", MODE_PRIVATE).edit()
                     .putInt("interval", intervalMs)
                     .putInt("delay", delaySec)
                     .putBoolean("showMarkers", showMarkers)
+                    .putBoolean("loop", loopMode)
                     .putString("points", arr.toString())
                     .apply();
         } catch (Exception ignored) {

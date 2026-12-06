@@ -605,7 +605,7 @@ public class ClickService extends AccessibilityService {
             String json = getSharedPreferences("clicker", MODE_PRIVATE).getString("points", "[]");
             points.clear();
             JSONArray arr = new JSONArray(json == null ? "[]" : json);
-            for (int i = 0; i < arr.length() && i < 3; i++) {
+            for (int i = 0; i < arr.length() && i < MAX_POINTS; i++) {
                 JSONArray p = arr.getJSONArray(i);
                 points.add(new int[]{p.getInt(0), p.getInt(1)});
             }

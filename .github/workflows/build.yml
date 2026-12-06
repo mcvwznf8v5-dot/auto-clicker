@@ -25,11 +25,29 @@ jobs:
       - name: Install platform 34
         run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
 
-      - name: Cache debug keystore
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: debug-keystore-v1
+      # 固定签名：第一次构建时生成 signing/signing.jks 并提交进仓库，
+      # 之后每次都用同一把钥匙 —— 以后更新可以直接覆盖安装。
+      - name: Ensure signing key
+        run: |
+          mkdir -p signing
+          if [ ! -f signing/signing.jks ]; then
+            echo "生成新的签名文件并提交到仓库"
+            keytool -genkeypair \
+              -keystore signing/signing.jks \
+              -alias ac -keyalg RSA -keysize 2048 -validity 36500 \
+              -storepass ac123456 -keypass ac123456 \
+              -dname "CN=AutoClicker, OU=Personal, O=Personal, L=CN, ST=CN, C=CN"
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add signing/signing.jks
+            git commit -m "chore: add fixed signing key" || true
+            git push || true
+          else
+            echo "使用仓库里已有的签名文件"
+          fi
+
+      - name: Show signing fingerprint
+        run: keytool -list -v -keystore signing/signing.jks -storepass ac123456 -alias ac | grep -E "SHA1:|SHA256:" || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -49,8 +67,8 @@ jobs:
         uses: softprops/action-gh-release@v1
         with:
           tag_name: v1.0
-          name: 连点器 v1.1
-          body: 点位可视化（带编号圆圈）+ 最多 5 个点 + 删末按钮 + 固定签名可覆盖安装
+          name: 连点器 v1.4
+          body: 每点各自间隔 + 顺序执行 + 循环开关；固定签名（可覆盖安装）
           files: app/build/outputs/apk/debug/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

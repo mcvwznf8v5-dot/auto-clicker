@@ -6,6 +6,17 @@ android {
     namespace 'com.zylong.clicker'
     compileSdk 34
 
+    // 固定签名：签名文件由 CI 首次构建时生成并提交进仓库
+    // （路径和密码要和 .github/workflows/build.yml 里的 keytool 一致）
+    signingConfigs {
+        fixed {
+            storeFile file("$rootDir/signing/signing.jks")
+            storePassword "ac123456"
+            keyAlias "ac"
+            keyPassword "ac123456"
+        }
+    }
+
     defaultConfig {
         applicationId "com.zylong.clicker"
         minSdk 24
@@ -17,9 +28,11 @@ android {
     buildTypes {
         debug {
             minifyEnabled false
+            signingConfig signingConfigs.fixed
         }
         release {
             minifyEnabled false
+            signingConfig signingConfigs.fixed
         }
     }
 

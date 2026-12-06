@@ -25,6 +25,12 @@ jobs:
       - name: Install platform 34
         run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
 
+      - name: Cache debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -43,8 +49,8 @@ jobs:
         uses: softprops/action-gh-release@v1
         with:
           tag_name: v1.0
-          name: 连点器 v1.0
-          body: 无障碍模拟点击连点器（个人使用）
+          name: 连点器 v1.1
+          body: 点位可视化（带编号圆圈）+ 最多 5 个点 + 删末按钮 + 固定签名可覆盖安装
           files: app/build/outputs/apk/debug/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

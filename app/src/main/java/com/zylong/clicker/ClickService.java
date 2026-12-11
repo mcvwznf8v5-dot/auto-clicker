@@ -2,6 +2,7 @@ package com.zylong.clicker;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
@@ -45,7 +46,8 @@ public class ClickService extends AccessibilityService {
     private View panel;
     private WindowManager.LayoutParams panelLp;
 
-    private TextView stopChip;
+    private TextView toggleBtn;
+    private WindowManager.LayoutParams toggleLp;
 
     private TextView intervalLabel;
     private TextView delayLabel;
@@ -64,7 +66,8 @@ public class ClickService extends AccessibilityService {
     private boolean showMarkers = true;
     private boolean loopMode = true;       // 一轮走完后是否重来
 
-    private boolean running = false;
+    private boolean running = false;      // 真的在点
+    private boolean started = false;      // 从按下开始到停止（含倒计时）
     private int session = 0;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -131,6 +134,7 @@ public class ClickService extends AccessibilityService {
             return;
         }
         addBall();
+        addToggle();
         refreshMarkers();
     }
 
@@ -162,7 +166,7 @@ public class ClickService extends AccessibilityService {
         session++;
         handler.removeCallbacksAndMessages(null);
         clearMarkers();
-        try { if (stopChip != null) { wm.removeView(stopChip); stopChip = null; } } catch (Exception ignored) {}
+        try { if (toggleBtn != null) { wm.removeView(toggleBtn); toggleBtn = null; } } catch (Exception ignored) {}
         try { if (panel != null) { wm.removeView(panel); panel = null; } } catch (Exception ignored) {}
         try { if (ball != null) { wm.removeView(ball); ball = null; } } catch (Exception ignored) {}
     }
@@ -173,6 +177,31 @@ public class ClickService extends AccessibilityService {
 
     private int dp(float v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences("clicker", MODE_PRIVATE);
+    }
+
+    private int clamp(int v, int min, int max) {
+        return v < min ? min : (v > max ? max : v);
+    }
+
+    private int screenW() {
+        return getResources().getDisplayMetrics().widthPixels;
+    }
+
+    private int screenH() {
+        return getResources().getDisplayMetrics().heightPixels;
+    }
+
+    private int statusBarHeight() {
+        try {
+            int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (id > 0) return getResources().getDimensionPixelSize(id);
+        } catch (Exception ignored) {
+        }
+        return dp(24);
     }
 
     private int overlayType() {
@@ -262,8 +291,10 @@ public class ClickService extends AccessibilityService {
                         downT = System.currentTimeMillis();
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        ballLp.x = (int) (startX + (e.getRawX() - downX));
-                        ballLp.y = (int) (startY + (e.getRawY() - downY));
+                        ballLp.x = clamp((int) (startX + (e.getRawX() - downX)), 0,
+                                Math.max(0, screenW() - size));
+                        ballLp.y = clamp((int) (startY + (e.getRawY() - downY)), statusBarHeight(),
+                                Math.max(0, screenH() - size));
                         try { wm.updateViewLayout(ball, ballLp); } catch (Exception ignored) {}
                         return true;
                     case MotionEvent.ACTION_UP:
@@ -432,10 +463,21 @@ public class ClickService extends AccessibilityService {
                 panelWidth,
                 panelHeight,
                 overlayType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
-        panelLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        panelLp.y = dp(80);
+        panelLp.gravity = Gravity.TOP | Gravity.START;
+
+        int savedPanelX = prefs().getInt("panelX", -1);
+        int savedPanelY = prefs().getInt("panelY", -1);
+        panelLp.x = savedPanelX >= 0
+                ? clamp(savedPanelX, 0, Math.max(0, screenW() - panelWidth))
+                : Math.max(0, (screenW() - panelWidth) / 2);
+        panelLp.y = savedPanelY >= 0
+                ? clamp(savedPanelY, statusBarHeight(), Math.max(0, screenH() - panelHeight))
+                : Math.max(statusBarHeight(), screenH() - panelHeight - dp(90));
+
+        attachPanelDrag(head);
 
         panel = scroll;
         try {
@@ -444,6 +486,48 @@ public class ClickService extends AccessibilityService {
             panel = null;
             toast("面板创建失败：" + e.getMessage());
         }
+    }
+
+    /** 拖动标题栏即可移动面板（位置会记住） */
+    private void attachPanelDrag(View handle) {
+        handle.setOnTouchListener(new View.OnTouchListener() {
+            float downX, downY;
+            int startX, startY;
+            boolean moved;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = e.getRawX();
+                        downY = e.getRawY();
+                        startX = panelLp.x;
+                        startY = panelLp.y;
+                        moved = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (!moved) {
+                            float d = Math.abs(e.getRawX() - downX) + Math.abs(e.getRawY() - downY);
+                            if (d < dp(6)) return true;
+                            moved = true;
+                        }
+                        panelLp.x = clamp((int) (startX + (e.getRawX() - downX)), 0,
+                                Math.max(0, screenW() - panelLp.width));
+                        panelLp.y = clamp((int) (startY + (e.getRawY() - downY)), 0,
+                                Math.max(0, screenH() - panelLp.height));
+                        try { wm.updateViewLayout(panel, panelLp); } catch (Exception ignored) {}
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (moved) {
+                            prefs().edit().putInt("panelX", panelLp.x)
+                                    .putInt("panelY", panelLp.y).apply();
+                        }
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
     }
 
     private void hidePanel() {
@@ -532,7 +616,7 @@ public class ClickService extends AccessibilityService {
     /** 把每个点画成一个带编号的圆圈（不可触摸，不会挡住点击） */
     private void refreshMarkers() {
         clearMarkers();
-        if (!showMarkers || running || wm == null) return;
+        if (!showMarkers || started || wm == null) return;
 
         for (int i = 0; i < points.size(); i++) {
             int[] p = points.get(i);
@@ -598,7 +682,9 @@ public class ClickService extends AccessibilityService {
         hidePanel();
         clearMarkers();          // 点起来的时候把标记收起来，免得挡着看
         if (ball != null) ball.setVisibility(View.GONE);
-        showStopChip();
+
+        started = true;
+        updateToggleLook();
 
         running = false;
         final int my = ++session;
@@ -620,47 +706,99 @@ public class ClickService extends AccessibilityService {
     private void stopClicking() {
         session++;
         running = false;
+        started = false;
         handler.removeCallbacksAndMessages(null);
-        removeStopChip();
+        updateToggleLook();
         if (ball != null) ball.setVisibility(View.VISIBLE);
         refreshMarkers();
     }
 
-    private void showStopChip() {
-        if (stopChip != null) return;
+    // ------------------------------------------------------------------
+    // 一键开关（常驻小圆钮：▶ 开始 / ■ 停止），可拖动
+    // ------------------------------------------------------------------
+
+    private void addToggle() {
+        if (toggleBtn != null) return;
+
+        final int size = dp(46);
         TextView t = new TextView(this);
-        t.setText("停止");
+        t.setText("▶");
         t.setTextColor(Color.WHITE);
-        t.setTextSize(13);
+        t.setTextSize(16);
         t.setGravity(Gravity.CENTER);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(10));
-        bg.setColor(0xDDD93025);
-        t.setBackground(bg);
-        t.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { stopClicking(); }
+        t.setBackground(roundBg(0xDD1F9D55, size / 2));
+
+        int savedX = prefs().getInt("toggleX", -1);
+        int savedY = prefs().getInt("toggleY", -1);
+
+        toggleLp = new WindowManager.LayoutParams(
+                size, size,
+                overlayType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        toggleLp.gravity = Gravity.TOP | Gravity.START;
+        toggleLp.x = savedX >= 0 ? clamp(savedX, 0, Math.max(0, screenW() - size)) : dp(76);
+        toggleLp.y = savedY >= 0 ? clamp(savedY, 0, Math.max(0, screenH() - size)) : dp(200);
+
+        t.setOnTouchListener(new View.OnTouchListener() {
+            float downX, downY;
+            int startX, startY;
+            long downT;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = e.getRawX();
+                        downY = e.getRawY();
+                        startX = toggleLp.x;
+                        startY = toggleLp.y;
+                        downT = System.currentTimeMillis();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        toggleLp.x = clamp((int) (startX + (e.getRawX() - downX)), 0,
+                                Math.max(0, screenW() - size));
+                        toggleLp.y = clamp((int) (startY + (e.getRawY() - downY)), statusBarHeight(),
+                                Math.max(0, screenH() - size));
+                        try { wm.updateViewLayout(toggleBtn, toggleLp); } catch (Exception ignored) {}
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        float moved = Math.abs(e.getRawX() - downX) + Math.abs(e.getRawY() - downY);
+                        if (moved < dp(10) && System.currentTimeMillis() - downT < 400) {
+                            if (started) stopClicking(); else startClicking();
+                        } else {
+                            prefs().edit().putInt("toggleX", toggleLp.x)
+                                    .putInt("toggleY", toggleLp.y).apply();
+                        }
+                        return true;
+                    default:
+                        return false;
+                }
+            }
         });
 
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                dp(64), dp(40), overlayType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT);
-        lp.gravity = Gravity.TOP | Gravity.START;
-        lp.x = dp(10);
-        lp.y = dp(60);
-
-        stopChip = t;
+        toggleBtn = t;
         try {
-            wm.addView(t, lp);
-        } catch (Exception ignored) {
-            stopChip = null;
+            wm.addView(toggleBtn, toggleLp);
+        } catch (Exception e) {
+            toggleBtn = null;
         }
+        updateToggleLook();
     }
 
-    private void removeStopChip() {
-        if (stopChip == null) return;
-        try { wm.removeView(stopChip); } catch (Exception ignored) {}
-        stopChip = null;
+    private void updateToggleLook() {
+        if (toggleBtn == null) return;
+        toggleBtn.setText(started ? "■" : "▶");
+        toggleBtn.setBackground(roundBg(started ? 0xDDD93025 : 0xDD1F9D55, dp(23)));
+    }
+
+    private GradientDrawable roundBg(int color, int radius) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setCornerRadius(radius);
+        bg.setColor(color);
+        return bg;
     }
 
     // ------------------------------------------------------------------
